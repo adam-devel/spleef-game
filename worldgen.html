@@ -1,0 +1,367 @@
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <title>Tile World</title>
+  <script src="https://cdn.jsdelivr.net/npm/tweakpane@4.0.3/dist/tweakpane.min.js"></script>
+  <style>
+    body {
+      margin: 0;
+      background: #111;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      font-family: sans-serif;
+      overflow: hidden;
+    }
+
+    canvas {
+      border: 1px solid #333;
+    }
+
+    #tooltip {
+      position: fixed;
+      background: rgba(0, 0, 0, 0.8);
+      color: white;
+      padding: 4px 8px;
+      font-size: 12px;
+      pointer-events: none;
+      display: none;
+    }
+  </style>
+</head>
+
+<body>
+  <canvas id="canvas" width="512" height="512"></canvas>
+  <div id="tooltip"></div>
+  <script type="module">
+    import { Pane } from 'https://cdn.jsdelivr.net/npm/tweakpane@4.0.3/dist/tweakpane.min.js';
+
+    const defaultSmooth = () => ({
+      iterations: 4,
+      bias: 0.5,
+      contrast: 0,
+      gradations: 2
+    });
+
+    const defaults = {
+      noise: {
+        seed: null,
+        bias: 0.5,
+        gradations: 2
+      },
+      smooth: [defaultSmooth()],
+      render: {
+        worldSize: 256,
+        palette: 'grayscale'
+      }
+    };
+
+    const palettes = {
+      grayscale: (v) => `rgb(${Math.floor(v * 255)}, ${Math.floor(v * 255)}, ${Math.floor(v * 255)})`,
+      heatmap: (v) => {
+        const r = Math.min(255, Math.floor(v * 512));
+        const b = Math.max(0, Math.floor(255 - v * 255));
+        const g = Math.floor(v * 255);
+        return `rgb(${r}, ${g}, ${b})`;
+      },
+      fire: (v) => {
+        const r = Math.floor(Math.pow(v, 0.5) * 255);
+        const g = Math.floor(Math.pow(v, 2) * 255);
+        return `rgb(${r}, ${g}, 0)`;
+      },
+      ice: (v) => {
+        const b = Math.floor(v * 255);
+        const g = Math.floor(v * 200);
+        return `rgb(${Math.floor(v * 150)}, ${g}, ${b})`;
+      },
+      earth: (v) => {
+        const dark = [200, 160, 80];
+        const mid = [120, 80, 40];
+        const light = [20, 100, 40];
+        let r, g, b;
+        if (v < 0.5) {
+          const t = v * 2;
+          r = dark[0] + (mid[0] - dark[0]) * t;
+          g = dark[1] + (mid[1] - dark[1]) * t;
+          b = dark[2] + (mid[2] - dark[2]) * t;
+        } else {
+          const t = (v - 0.5) * 2;
+          r = mid[0] + (light[0] - mid[0]) * t;
+          g = mid[1] + (light[1] - mid[1]) * t;
+          b = mid[2] + (light[2] - mid[2]) * t;
+        }
+        return `rgb(${Math.floor(r)}, ${Math.floor(g)}, ${Math.floor(b)})`;
+      }
+    };
+
+    function loadParams() {
+      try {
+        const saved = sessionStorage.getItem('worldgen-params');
+        if (saved) {
+          const parsed = JSON.parse(saved);
+          return {
+            noise: { ...defaults.noise, ...parsed.noise },
+            smooth: parsed.smooth && Array.isArray(parsed.smooth) ? parsed.smooth : [defaultSmooth()],
+            render: { ...defaults.render, ...parsed.render }
+          };
+        }
+      } catch (e) {}
+      return {
+        noise: { ...defaults.noise, seed: Math.floor(Math.random() * 2147483647) },
+        smooth: [defaultSmooth()],
+        render: { ...defaults.render }
+      };
+    }
+
+    function saveParams() {
+      const params = { noise: noiseParams, smooth: smoothParams, render: renderParams };
+      sessionStorage.setItem('worldgen-params', JSON.stringify(params));
+    }
+
+    const loaded = loadParams();
+    const noiseParams = { ...loaded.noise };
+    const smoothParams = loaded.smooth;
+    const renderParams = { ...loaded.render };
+
+    let baseNoise = [];
+    let smoothedNoise = [];
+    let tileSize;
+    let canvas, ctx;
+    let pane;
+    let smoothFolders = [];
+
+    function mulberry32(seed) {
+      return function() {
+        let t = seed += 0x6D2B79F5;
+        t = Math.imul(t ^ t >>> 15, t | 1);
+        t ^= t + Math.imul(t ^ t >>> 7, t | 61);
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+      };
+    }
+
+    function generateBaseNoise() {
+      const rng = mulberry32(noiseParams.seed);
+      baseNoise = [];
+      const epsilon = 0.001;
+      const alpha = (1 - noiseParams.bias) / (noiseParams.bias + epsilon);
+
+      for (let y = 0; y < renderParams.worldSize; y++) {
+        baseNoise[y] = [];
+        for (let x = 0; x < renderParams.worldSize; x++) {
+          let value = rng();
+          value = Math.pow(value, alpha);
+          value = Math.round(value * (noiseParams.gradations - 1)) / (noiseParams.gradations - 1);
+          baseNoise[y][x] = value;
+        }
+      }
+    }
+
+    function applyOnePass(current, params) {
+      for (let iter = 0; iter < params.iterations; iter++) {
+        const next = [];
+        const size = renderParams.worldSize;
+
+        for (let y = 0; y < size; y++) {
+          next[y] = [];
+          for (let x = 0; x < size; x++) {
+            let sum = 0;
+            let count = 0;
+
+            for (let dy = -1; dy <= 1; dy++) {
+              for (let dx = -1; dx <= 1; dx++) {
+                const ny = y + dy;
+                const nx = x + dx;
+
+                if (ny >= 0 && ny < size && nx >= 0 && nx < size) {
+                  sum += current[ny][nx];
+                  count++;
+                }
+              }
+            }
+
+            let value = sum / count;
+            value += (params.bias - 0.5) * 0.2;
+            value = Math.max(0, Math.min(1, value));
+            next[y][x] = value;
+          }
+        }
+        current = next;
+      }
+      return current;
+    }
+
+    function applySmoothing() {
+      let current = baseNoise.map(row => [...row]);
+
+      for (const params of smoothParams) {
+        current = applyOnePass(current, params);
+      }
+
+      const factor = smoothParams[smoothParams.length - 1].gradations - 1;
+      smoothedNoise = [];
+      for (let y = 0; y < renderParams.worldSize; y++) {
+        smoothedNoise[y] = [];
+        for (let x = 0; x < renderParams.worldSize; x++) {
+          let value = current[y][x];
+          const params = smoothParams[smoothParams.length - 1];
+          if (params.contrast !== 0) {
+            const p = 1 + params.contrast * 3;
+            value = value < 0.5 ? Math.pow(value * 2, p) / 2 : 1 - Math.pow((1 - value) * 2, p) / 2;
+          }
+          smoothedNoise[y][x] = Math.round(value * factor) / factor;
+        }
+      }
+    }
+
+    function renderWorld() {
+      const size = renderParams.worldSize;
+      const palette = palettes[renderParams.palette];
+
+      for (let y = 0; y < size; y++) {
+        for (let x = 0; x < size; x++) {
+          const value = smoothedNoise[y][x];
+          ctx.fillStyle = palette(value);
+          ctx.fillRect(x * tileSize, y * tileSize, tileSize, tileSize);
+        }
+      }
+    }
+
+    function resize() {
+      const maxWidth = window.innerWidth - 20;
+      const maxHeight = window.innerHeight - 20;
+
+      tileSize = Math.max(1, Math.floor(Math.min(maxWidth / renderParams.worldSize, maxHeight / renderParams.worldSize)));
+
+      canvas.width = renderParams.worldSize * tileSize;
+      canvas.height = renderParams.worldSize * tileSize;
+    }
+
+    function regenerate() {
+      generateBaseNoise();
+      applySmoothing();
+      renderWorld();
+    }
+
+    function resmooth() {
+      applySmoothing();
+      renderWorld();
+    }
+
+    function rerender() {
+      resize();
+      renderWorld();
+    }
+
+    function createSmoothFolder(index) {
+      const folder = pane.addFolder({ title: `Smooth ${index + 1}` });
+      
+      folder.addBinding(smoothParams[index], 'iterations', { min: 0, max: 20, step: 1 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[index], 'bias', { min: 0, max: 1, step: 0.001 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[index], 'contrast', { min: 0, max: 1, step: 0.001 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[index], 'gradations', { min: 2, max: 32, step: 1 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addButton({ title: 'Remove' }).on('click', () => {
+        const idx = smoothFolders.indexOf(folder);
+        if (idx > -1) {
+          smoothParams.splice(idx, 1);
+          pane.removeFolder(folder);
+          smoothFolders.splice(idx, 1);
+          rebuildSmoothFolders();
+          saveParams();
+          resmooth();
+        }
+      });
+
+      return folder;
+    }
+
+    function rebuildSmoothFolders() {
+      for (const f of smoothFolders) {
+        pane.removeFolder(f);
+      }
+      smoothFolders = [];
+      for (let i = 0; i < smoothParams.length; i++) {
+        smoothFolders.push(createSmoothFolder(i));
+      }
+    }
+
+    canvas = document.getElementById('canvas');
+    ctx = canvas.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+
+    pane = new Pane();
+
+    const noiseFolder = pane.addFolder({ title: 'Noise' });
+    noiseFolder.addBinding(noiseParams, 'seed', { min: 0, max: 2147483647, step: 1 }).on('change', () => { saveParams(); regenerate(); });
+    noiseFolder.addButton({ title: 'Randomize Seed' }).on('click', () => {
+      noiseParams.seed = Math.floor(Math.random() * 2147483647);
+      pane.refresh();
+      saveParams();
+      regenerate();
+    });
+    noiseFolder.addBinding(noiseParams, 'bias', { min: 0, max: 1, step: 0.001 }).on('change', () => { saveParams(); regenerate(); });
+    noiseFolder.addBinding(noiseParams, 'gradations', { min: 2, max: 32, step: 1 }).on('change', () => { saveParams(); regenerate(); });
+
+    for (let i = 0; i < smoothParams.length; i++) {
+      smoothFolders.push(createSmoothFolder(i));
+    }
+    const smoothAddFolder = pane.addFolder({ title: 'Smooth' });
+    smoothAddFolder.addButton({ title: 'Add Pass' }).on('click', () => {
+      smoothParams.push(defaultSmooth());
+      const folder = pane.addFolder({ title: `Smooth ${smoothParams.length}` });
+      folder.addBinding(smoothParams[smoothParams.length - 1], 'iterations', { min: 0, max: 20, step: 1 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[smoothParams.length - 1], 'bias', { min: 0, max: 1, step: 0.001 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[smoothParams.length - 1], 'contrast', { min: 0, max: 1, step: 0.001 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addBinding(smoothParams[smoothParams.length - 1], 'gradations', { min: 2, max: 32, step: 1 }).on('change', () => { saveParams(); resmooth(); });
+      folder.addButton({ title: 'Remove' }).on('click', () => {
+        const idx = smoothFolders.indexOf(folder);
+        if (idx > -1) {
+          smoothParams.splice(idx, 1);
+          pane.removeFolder(folder);
+          smoothFolders.splice(idx, 1);
+          rebuildSmoothFolders();
+          saveParams();
+          resmooth();
+        }
+      });
+      smoothFolders.push(folder);
+      saveParams();
+      resmooth();
+    });
+
+    const renderFolder = pane.addFolder({ title: 'Render' });
+    renderFolder.addBinding(renderParams, 'worldSize', { min: 32, max: 512, step: 32 }).on('change', () => {
+      saveParams();
+      regenerate();
+      rerender();
+    });
+    renderFolder.addBinding(renderParams, 'palette', { options: { Grayscale: 'grayscale', Heatmap: 'heatmap', Fire: 'fire', Ice: 'ice', Earth: 'earth' } }).on('change', () => { saveParams(); rerender(); });
+
+    resize();
+    regenerate();
+
+    window.addEventListener('resize', rerender);
+
+    const tooltip = document.getElementById('tooltip');
+
+    canvas.addEventListener('mousemove', (e) => {
+      const rect = canvas.getBoundingClientRect();
+      const x = Math.floor((e.clientX - rect.left) / tileSize);
+      const y = Math.floor((e.clientY - rect.top) / tileSize);
+
+      if (x >= 0 && x < renderParams.worldSize && y >= 0 && y < renderParams.worldSize) {
+        tooltip.textContent = `(${x}, ${y}): ${smoothedNoise[y][x]}`;
+        tooltip.style.display = 'block';
+        tooltip.style.left = (e.clientX + 10) + 'px';
+        tooltip.style.top = (e.clientY + 10) + 'px';
+      }
+    });
+
+    canvas.addEventListener('mouseleave', () => {
+      tooltip.style.display = 'none';
+    });
+  </script>
+</body>
+
+</html>

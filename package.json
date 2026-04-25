@@ -1,0 +1,12 @@
+{
+  "name": "@spleef/game",
+  "version": "1.0.0",
+  "main": "game.js",
+  "types": "game.d.ts",
+  "scripts": {
+    "build": "tsc"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}

@@ -1,5 +1,5 @@
 export const WORLD_SIZE = 512;
-export const MAX_PLAYERS = 5;
+export const MAX_PLAYERS = 10;
 export const MAX_VELOCITY = 6;
 export const MAX_HEALTH = 20;
 export const MAX_STAMINA = 100;
@@ -8,6 +8,7 @@ export const MAX_MOVE_SPEED = 2;
 export const ERSION_RATE = 0.01;
 export const STAMINA_DRAIN = 0.5;
 export const STAMINA_REGEN = 0.2;
+
 
 // tile damage, from 0 to 1
 export type TileDamage = number;
@@ -21,9 +22,13 @@ export type Player = {
   vy: number;
 };
 
-export type GameEvent =
-  | { type: "INPUT_JOYSTICK"; player: Player; joystick: {vx: number, vy:number} }
-  | { type: "DEATH"; player: Player; }
+export type UpdateEvent =
+  | { type: "INPUT_JOYSTICK"; player: Player; joystick: {vx: number, vy:number} };
+
+export type OutcomeEvent =
+  | { type: "DEATH"; player: Player; };
+
+export type GameEvent = UpdateEvent | OutcomeEvent;
 
 export function makeTiles(size: number = WORLD_SIZE): Tiles {
   const world: Tiles = [];
@@ -39,12 +44,18 @@ export function makeTiles(size: number = WORLD_SIZE): Tiles {
   return world;
 }
 
-export function tick(players: Player[], tiles: Tiles, events:GameEvent[], dt: number): GameEvent[] {
+export function tick(
+  players: Player[],
+  tiles: Tiles,
+  updates: UpdateEvent[],
+  dt: number,
+  immutable: boolean
+): OutcomeEvent[] {
 
-  const newEvents: GameEvent[] = []
+  const newEvents: OutcomeEvent[] = []
 
   // process events
-  for (const evt of events){
+  for (const evt of updates){
     switch(evt.type) {
       case "INPUT_JOYSTICK":
         evt.player.vx = evt.joystick.vx * MAX_MOVE_SPEED
@@ -60,8 +71,8 @@ export function tick(players: Player[], tiles: Tiles, events:GameEvent[], dt: nu
     player.vy *= FRICTION;
 
     // compute updated location
-    let newX = player.x + player.vx;
-    let newY = player.y + player.vy;
+    let newX = player.x + player.vx * dt;
+    let newY = player.y + player.vy * dt;
 
     // bounce back against walls
     if (newX < 0) {
@@ -86,16 +97,18 @@ export function tick(players: Player[], tiles: Tiles, events:GameEvent[], dt: nu
     player.y = newY;
 
     // weak tiles erode with players on them
-    const standingX = Math.floor(player.x);
-    const standingY = Math.floor(player.y);
-    const tile = tiles[standingY][standingX];
-    if (tile < 0.3 && tile > 0) {
-      tiles[standingY][standingX] = Math.max(0, tile - ERSION_RATE);
-    }
+    if (!immutable) {
+      const standingX = Math.floor(player.x);
+      const standingY = Math.floor(player.y);
+      const tile = tiles[standingY][standingX];
+      if (tile < 0.3 && tile > 0) {
+        tiles[standingY][standingX] = Math.max(0, tile - ERSION_RATE);
+      }
 
-    // death if standing on a broken tile
-    if (tile <= 0) {
-      events.push({ type: "DEATH", player: player });
+      // death if standing on a broken tile
+      if (tile <= 0) {
+        newEvents.push({ type: "DEATH", player: player });
+      }
     }
   }
 

@@ -1,5 +1,5 @@
 {
-  "name": "@game/game",
+  "name": "@spleef/game",
   "version": "1.0.0",
   "exports": "./game.ts"
 }
